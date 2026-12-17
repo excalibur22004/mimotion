@@ -242,30 +242,77 @@ def renew_login_token(login_token) -> (str | None, str | None):
 
 # 查询用户在华米云端绑定的手环/手表设备ID
 def get_user_device_id(app_token, userid) -> str | None:
-    url = f"https://api-mifit-cn.huami.com/v1/device/binds.json?userid={userid}"
-    headers = {
-        "apptoken": app_token,
-        "User-Agent": "MiFit6.14.0 (M2007J1SC; Android 12; Density/2.75)"
-    }
-    try:
-        resp = requests.get(url, headers=headers, timeout=5).json()
-        items = resp.get("items", [])
-        if items:
-            # 1. 优先匹配 deviceType == 0 (手环/手表)
+    endpoints = [
+        (
+            f"https://api-mifit-cn3.zepp.com/users/{userid}/devices?enableMultiDevice=1&enableMultiDeviceOnMultiType=1",
+            {
+                "Content-Type": "application/x-www-form-urlencoded",
+                "apptoken": app_token,
+                "User-Agent": "Zepp/9.13.0 (iPhone; iOS 26.1; Scale/3.00)",
+                "appname": "com.huami.midong",
+                "vb": "202509231429",
+            },
+        ),
+        (
+            f"https://api-mifit-cn.huami.com/users/{userid}/devices?enableMultiDevice=1",
+            {
+                "apptoken": app_token,
+                "User-Agent": "MiFit6.14.0 (M2007J1SC; Android 12; Density/2.75)",
+            },
+        ),
+        (
+            f"https://api-mifit-cn.huami.com/v1/device/binds.json?userid={userid}",
+            {
+                "apptoken": app_token,
+                "User-Agent": "MiFit6.14.0 (M2007J1SC; Android 12; Density/2.75)",
+            },
+        ),
+    ]
+
+    def _extract_id(item):
+        for key in ("deviceId", "device_id", "macAddress", "mac"):
+            val = item.get(key)
+            if val:
+                return str(val).replace(":", "").upper()
+        return None
+
+    for url, headers in endpoints:
+        try:
+            r = requests.get(url, headers=headers, timeout=8)
+            if r.status_code != 200:
+                print(f"查询设备接口返回 {r.status_code}: {url.split('?')[0]}")
+                continue
+            resp = r.json()
+            items = resp if isinstance(resp, list) else (resp.get("items") or resp.get("data") or [])
+            if not isinstance(items, list) or not items:
+                print(f"查询设备列表为空: {url.split('?')[0]}, keys={list(resp.keys()) if isinstance(resp, dict) else type(resp).__name__}")
+                continue
+            print(f"查询到 {len(items)} 个设备 ({url.split('?')[0]})")
+            # 1. 优先匹配已激活且 deviceType == 0 或手环/手表
             for item in items:
-                if item.get("deviceType") == 0:
-                    dev_id = item.get("deviceId") or item.get("mac")
+                if not isinstance(item, dict):
+                    continue
+                if item.get("activeStatus") == 1 or item.get("deviceType") == 0:
+                    dev_id = _extract_id(item)
                     if dev_id:
-                        return str(dev_id).replace(":", "").upper()
+                        return dev_id
             # 2. 备选：按名称匹配
             for item in items:
-                name = str(item.get("productName", "")).lower()
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("productName") or item.get("displayName") or "").lower()
                 if any(k in name for k in ["band", "watch", "手环", "手表"]):
-                    dev_id = item.get("deviceId") or item.get("mac")
+                    dev_id = _extract_id(item)
                     if dev_id:
-                        return str(dev_id).replace(":", "").upper()
-    except Exception as e:
-        print(f"查询设备列表异常: {e}")
+                        return dev_id
+            # 3. 兜底：取第一个带有效 deviceId/mac 的设备
+            for item in items:
+                if isinstance(item, dict):
+                    dev_id = _extract_id(item)
+                    if dev_id:
+                        return dev_id
+        except Exception as e:
+            print(f"查询设备列表异常 ({url.split('?')[0]}): {e}")
     return None
 
 
